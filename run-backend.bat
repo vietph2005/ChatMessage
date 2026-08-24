@@ -1,0 +1,3 @@
+@echo off
+echo Starting ChatMessage Backend...
+"C:\Program Files\JetBrains\IntelliJ IDEA 2022.2.5\plugins\maven\lib\maven3\bin\mvn.cmd" spring-boot:run -pl backend
