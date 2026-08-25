@@ -49,6 +49,33 @@ public class PrekeyBatchController {
         private SignedPrekey signedPrekey;
     }
 
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class InitPrekeysRequest {
+        private String identityPublicKey;
+        private SignedPrekey signedPrekey;
+        private List<OTPKey> oneTimePrekeys;
+    }
+
+    @PostMapping("/init")
+    public ResponseEntity<Map<String, Object>> initPrekeys(
+            @RequestBody InitPrekeysRequest request,
+            Principal principal) {
+        String userId = principal != null ? principal.getName() : null;
+        if (userId == null || userId.isBlank()) {
+            throw new DomainException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication required");
+        }
+
+        userRepository.initializePrekeys(userId, request.getIdentityPublicKey(), request.getSignedPrekey(), request.getOneTimePrekeys());
+
+        return ResponseEntity.ok(Map.of(
+                "userId", userId,
+                "message", "Prekeys initialized successfully",
+                "poolSize", request.getOneTimePrekeys() != null ? request.getOneTimePrekeys().size() : 0
+        ));
+    }
+
     @PostMapping
     public ResponseEntity<UploadPrekeysResponse> uploadPrekeys(
             @RequestBody UploadPrekeysRequest request,

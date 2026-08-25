@@ -74,4 +74,15 @@ public class MongoUserRepository implements UserRepository {
                 .set("signedPrekeySignature", signedPrekey.getSignature());
         mongoTemplate.updateFirst(Query.query(Criteria.where("userId").is(userId)), update, User.class);
     }
+
+    @Override
+    public void initializePrekeys(String userId, String identityPublicKey, SignedPrekey signedPrekey, List<OTPKey> oneTimePrekeys) {
+        Update update = new Update()
+                .set("identityPublicKey", identityPublicKey)
+                .set("signedPrekey", signedPrekey)
+                .set("signedPrekeySignature", signedPrekey != null ? signedPrekey.getSignature() : null)
+                .set("oneTimePrekeys", oneTimePrekeys)
+                .set("prekeyPoolSize", oneTimePrekeys != null ? oneTimePrekeys.size() : 0);
+        mongoTemplate.upsert(Query.query(Criteria.where("userId").is(userId)), update, User.class);
+    }
 }

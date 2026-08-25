@@ -38,3 +38,9 @@ pnpm-debug.log*
 Thumbs.db
 *.tmp
 *.swp
+
+# Local config & secrets
+**/application-local.properties
+**/application-local.yml
+**/application-local.yaml
+*local.properties

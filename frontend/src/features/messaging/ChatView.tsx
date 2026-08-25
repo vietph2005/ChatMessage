@@ -27,13 +27,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const { messages, loadMessages, addMessage, updateMessageStatus } = useChatStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [initError, setInitError] = useState<string | null>(null);
 
-  // Initialize X3DH session and load history
-  useEffect(() => {
-    let isMounted = true;
-
-    async function setup() {
-      setLoading(true);
+  const initSession = useCallback(async (isMounted: boolean) => {
+    setLoading(true);
+    setInitError(null);
+    try {
       await loadMessages(localUserId, remoteUserId);
 
       let session = await loadSession(remoteUserId);
@@ -42,19 +41,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
         if (isMounted) {
           setCurrentSession(session);
         }
+      } else if (isMounted) {
+        setCurrentSession(session);
       }
-
+    } catch (err: any) {
+      console.warn('[E2EE] Session initiation notice:', err);
+      if (isMounted) {
+        const msg = err.response?.data?.message || err.message;
+        if (err.response?.status === 404) {
+          setInitError(`Tài khoản "${remoteUserName}" chưa hoàn tất tạo khóa mã hóa E2EE trên máy của họ. Hãy yêu cầu người đó đăng nhập vào tài khoản để kích hoạt.`);
+        } else {
+          setInitError(`Không thể khởi tạo phiên mã hóa: ${msg}`);
+        }
+      }
+    } finally {
       if (isMounted) {
         setLoading(false);
       }
     }
+  }, [localUserId, remoteUserId, remoteUserName, loadMessages, loadSession, setCurrentSession]);
 
-    setup();
+  // Initialize X3DH session and load history
+  useEffect(() => {
+    let isMounted = true;
+    initSession(isMounted);
 
     return () => {
       isMounted = false;
     };
-  }, [localUserId, remoteUserId]);
+  }, [initSession]);
 
   // Subscribe to STOMP messages & receipts
   useEffect(() => {
@@ -166,7 +181,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return (
       <div className="flex-1 flex items-center justify-center bg-slate-950 text-slate-400">
         <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-cyan-500 mr-3"></div>
-        <span>Establishing secure session...</span>
+        <span>Đang thiết lập phiên mã hóa E2EE an toàn...</span>
+      </div>
+    );
+  }
+
+  if (initError) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center bg-slate-950 p-6 text-center">
+        <div className="w-16 h-16 rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 mb-4">
+          <ShieldAlert className="w-8 h-8" />
+        </div>
+        <h3 className="text-lg font-semibold text-slate-100 mb-2">Chưa thể kết nối mã hóa</h3>
+        <p className="text-sm text-slate-400 max-w-md mb-6">{initError}</p>
+        <div className="flex items-center space-x-3">
+          {onBack && (
+            <button
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm font-medium hover:bg-slate-700 transition"
+            >
+              Quay lại
+            </button>
+          )}
+          <button
+            onClick={() => initSession(true)}
+            className="px-4 py-2 rounded-xl bg-cyan-600 text-white text-sm font-medium hover:bg-cyan-500 shadow-lg shadow-cyan-600/30 transition"
+          >
+            Thử kết nối lại
+          </button>
+        </div>
       </div>
     );
   }

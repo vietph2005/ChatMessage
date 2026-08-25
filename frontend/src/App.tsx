@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useNavigate } from 'react-router-dom';
-import { Shield, MessageSquare, Users, LogOut } from 'lucide-react';
+import { Shield, MessageSquare, LogOut } from 'lucide-react';
 import { stompService } from './api/stompClient';
 import { setAuthToken } from './api/httpClient';
 import { ChatView } from './features/messaging/ChatView';
@@ -16,36 +16,58 @@ import { ProtectedRoute } from './shared/components/ProtectedRoute';
 import { useAuthStore } from './features/auth/store/authStore';
 import { authService } from './features/auth/services/authApi';
 import { useSessionRefresh } from './features/auth/hooks/useSessionRefresh';
-
-interface UserContact {
-  id: string;
-  name: string;
-}
-
-const DEMO_CONTACTS: UserContact[] = [
-  { id: 'bob-test-uuid', name: 'Bob Smith' },
-  { id: 'alice-test-uuid', name: 'Alice Walker' },
-  { id: 'charlie-test-uuid', name: 'Charlie Brown' },
-];
+import { ensurePrekeysInitialized } from './features/prekey/initPrekeys';
+import { ContactTabNavigation, ContactTab } from './features/contacts/components/ContactTabNavigation';
+import { UserDirectoryList } from './features/contacts/components/UserDirectoryList';
+import { RecentContactsList } from './features/contacts/components/RecentContactsList';
+import { UserSearchInput } from './features/contacts/components/UserSearchInput';
+import { useRecentContacts, UserContact } from './features/contacts/hooks/useRecentContacts';
+import { usePresenceTracking } from './features/contacts/hooks/usePresenceTracking';
 
 const MainChatDashboard: React.FC = () => {
   const { user } = useAuthStore();
   const navigate = useNavigate();
-  const currentUser = user?.userId || 'alice-test-uuid';
-  const [activeContact, setActiveContact] = useState<UserContact | null>(DEMO_CONTACTS[0]);
+  const currentUser = user?.userId || '';
 
-  // Activate background silent session refresh (US3 - T040/T067)
+  const [activeTab, setActiveTab] = useState<ContactTab>('recent');
+  const [activeContact, setActiveContact] = useState<UserContact | null>(null);
+
+  // Custom hooks for recent contacts and real-time presence
+  const { recentContacts, addOrPromoteContact, removeRecentContact } = useRecentContacts(currentUser);
+  const { isUserOnline } = usePresenceTracking(currentUser);
+
+  // Activate background silent session refresh
   useSessionRefresh();
 
+  // Auto-select first contact if none active and recent exists
   useEffect(() => {
-    const mockToken = `mock-jwt-token-for-${currentUser}`;
-    setAuthToken(mockToken);
-    stompService.initialize(mockToken);
+    if (!activeContact && recentContacts.length > 0) {
+      setActiveContact(recentContacts[0]);
+    }
+  }, [recentContacts, activeContact]);
+
+  // Ensure E2EE Keys are generated and published for the current user
+  useEffect(() => {
+    if (!currentUser) return;
+    ensurePrekeysInitialized(currentUser);
+  }, [currentUser]);
+
+  // Connect STOMP WebSocket
+  useEffect(() => {
+    if (!currentUser) return;
+    const token = `session-for-${currentUser}`;
+    setAuthToken(token);
+    stompService.initialize(token);
 
     return () => {
       stompService.disconnect();
     };
   }, [currentUser]);
+
+  const handleSelectContact = (contact: UserContact) => {
+    setActiveContact(contact);
+    addOrPromoteContact(contact);
+  };
 
   const handleLogout = async () => {
     await authService.logout();
@@ -56,7 +78,7 @@ const MainChatDashboard: React.FC = () => {
     <div className="flex h-screen w-screen bg-slate-950 text-slate-100 antialiased overflow-hidden font-sans">
       {/* Sidebar */}
       <aside className="w-80 border-r border-slate-800 bg-slate-900/50 flex flex-col flex-shrink-0">
-        {/* Brand & User Profile */}
+        {/* Brand & Current User Profile Header */}
         <div className="h-16 px-4 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center space-x-2 text-cyan-400">
             <Shield className="w-6 h-6" />
@@ -64,16 +86,20 @@ const MainChatDashboard: React.FC = () => {
           </div>
 
           <div className="flex items-center space-x-2">
-            {user?.profilePictureUrl && (
+            {user?.profilePictureUrl ? (
               <img
                 src={user.profilePictureUrl}
                 alt={user.displayName}
-                className="w-7 h-7 rounded-full border border-cyan-500/40"
+                className="w-7 h-7 rounded-full border border-cyan-500/40 object-cover"
               />
+            ) : (
+              <div className="w-7 h-7 rounded-full bg-cyan-900/80 border border-cyan-500/40 flex items-center justify-center text-xs font-bold text-cyan-300">
+                {(user?.displayName || user?.email || 'U').substring(0, 2).toUpperCase()}
+              </div>
             )}
             <button
               onClick={handleLogout}
-              title="Sign Out"
+              title="Đăng xuất"
               className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800/80 transition"
             >
               <LogOut className="w-4 h-4" />
@@ -81,47 +107,47 @@ const MainChatDashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* User Info */}
+        {/* Current User Info Bar */}
         {user && (
           <div className="px-4 py-2 bg-slate-900/80 border-b border-slate-800/50 text-xs text-slate-400 flex items-center justify-between">
-            <span className="truncate">{user.displayName || user.email}</span>
+            <div className="flex items-center space-x-2 truncate">
+              <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span className="truncate font-medium text-slate-300">{user.displayName || user.email}</span>
+            </div>
             <span className="text-[10px] bg-cyan-950 text-cyan-400 px-1.5 py-0.5 rounded border border-cyan-800/40">
-              {user.authMethod}
+              {user.authMethod || 'ACTIVE'}
             </span>
           </div>
         )}
 
-        {/* Contacts */}
-        <div className="p-3">
-          <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500 px-3 py-2 flex items-center space-x-1.5">
-            <Users className="w-3.5 h-3.5" />
-            <span>Encrypted Chats</span>
-          </div>
-          <div className="space-y-1">
-            {DEMO_CONTACTS.filter((c) => c.id !== currentUser).map((contact) => {
-              const isActive = activeContact?.id === contact.id;
+        {/* Real-time Search Across Registered Users */}
+        <UserSearchInput onSelectUser={handleSelectContact} isUserOnline={isUserOnline} />
 
-              return (
-                <button
-                  key={contact.id}
-                  onClick={() => setActiveContact(contact)}
-                  className={`w-full text-left p-3 rounded-xl flex items-center space-x-3 transition ${
-                    isActive
-                      ? 'bg-cyan-950/40 border border-cyan-800/60 text-slate-100 shadow-sm'
-                      : 'hover:bg-slate-800/60 text-slate-400 hover:text-slate-200 border border-transparent'
-                  }`}
-                >
-                  <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-cyan-600 to-blue-600 flex items-center justify-center font-bold text-white text-xs">
-                    {contact.name.substring(0, 2).toUpperCase()}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-sm text-slate-200 truncate">{contact.name}</p>
-                    <p className="text-xs text-slate-500 truncate">E2EE Chat</p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+        {/* 2-Tab Navigation: "Gần đây" and "Danh bạ" */}
+        <ContactTabNavigation
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          recentCount={recentContacts.length}
+        />
+
+        {/* Contacts / Directory Content */}
+        <div className="flex-1 overflow-y-auto px-3 pb-3">
+          {activeTab === 'recent' ? (
+            <RecentContactsList
+              contacts={recentContacts}
+              activeContactId={activeContact?.id}
+              onSelectContact={handleSelectContact}
+              onRemoveContact={removeRecentContact}
+              isUserOnline={isUserOnline}
+              onGoToDirectory={() => setActiveTab('directory')}
+            />
+          ) : (
+            <UserDirectoryList
+              activeContactId={activeContact?.id}
+              onSelectContact={handleSelectContact}
+              isUserOnline={isUserOnline}
+            />
+          )}
         </div>
       </aside>
 
@@ -133,11 +159,19 @@ const MainChatDashboard: React.FC = () => {
             localUserId={currentUser}
             remoteUserId={activeContact.id}
             remoteUserName={activeContact.name}
+            onBack={() => setActiveContact(null)}
           />
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center text-slate-500 space-y-2">
-            <MessageSquare className="w-12 h-12 stroke-[1.5]" />
-            <p className="text-sm">Select a contact to start an end-to-end encrypted chat</p>
+          <div className="flex-1 flex flex-col items-center justify-center text-slate-500 space-y-3 p-6 text-center">
+            <div className="w-16 h-16 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center text-cyan-400 shadow-inner">
+              <MessageSquare className="w-8 h-8 stroke-[1.5]" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-200">Bắt đầu trò chuyện mã hóa</h2>
+              <p className="text-xs text-slate-500 max-w-sm mt-1">
+                Chọn người dùng từ tab <strong>Danh bạ</strong> hoặc nhập email ở thanh tìm kiếm để gửi tin nhắn bảo mật đầu cuối (E2EE).
+              </p>
+            </div>
           </div>
         )}
       </main>

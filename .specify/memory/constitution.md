@@ -1,13 +1,14 @@
 <!--
 =============================================================
   SYNC IMPACT REPORT
-  Version Change  : 1.3.0 -> 1.4.0
-  Change Type     : MINOR — Strengthened testing principles: renamed
-                    Section VI, added E2EE crypto testing mandate,
-                    clarified UI component scope, introduced async
-                    testing standards, split CI pipeline stages, and
-                    added coverage exclusion rules.
-  Last Amended    : 2026-08-24
+  Version Change  : 1.4.0 -> 1.5.0
+  Change Type     : MINOR — Added Configuration & Secrets
+                    Management rules to Principle VII and Core
+                    Technology Baseline: mandated .properties
+                    format for backend, required environment
+                    variable substitution in versioned configs,
+                    and enforced .gitignore for local properties.
+  Last Amended    : 2026-08-25
 =============================================================
 -->
 
@@ -112,10 +113,14 @@ Because the system uses WebSocket/STOMP event-driven communication, asynchronous
   - **PR Fast Gate** *(target: < 7 minutes)*: Runs Unit Tests + Integration Tests + Contract Tests. A Pull Request MUST NOT be merged if this gate fails or if coverage drops below 80%.
   - **Deployment Gate** *(nightly or pre-release)*: Runs the full E2E suite (Playwright) and Cryptographic integration tests against the fully deployed stack. Failures MUST block the release and be triaged before the next deployment.
 
-### VII. Security is Non-Negotiable
+### VII. Security & Configuration Integrity (NON-NEGOTIABLE)
 
 - Authentication, role-based authorization (RBAC), and strict input validation (backend and frontend) are mandatory foundations.
 - No secrets, tokens, or private keys may ever be hardcoded or committed to version control.
+- **Configuration & Secrets Separation**:
+  - Backend configuration MUST use the `.properties` format (`application.properties`, `application-local.properties`).
+  - Main configuration files committed to version control (`application.properties`) MUST ONLY reference environment variables (`${VAR_NAME}`) or safe fallback defaults; they MUST NEVER contain real secrets, API keys, or credentials.
+  - Local development overrides and live local keys MUST reside in local configuration files (`application-local.properties`), which MUST be strictly excluded from version control via `.gitignore`.
 - Security dependencies and vulnerabilities MUST be actively monitored and resolved promptly.
 
 ### VIII. Simplicity Over Complexity
@@ -131,7 +136,7 @@ To ensure consistency across the entire project lifecycle, the standard technolo
 
 | Domain | Technology Baseline |
 |---|---|
-| **Backend** | Java 21 LTS, Spring Framework / Spring Boot (Spring Security, Spring Data MongoDB, Spring WebSocket) |
+| **Backend** | Java Spring Framework / Spring Boot (Spring Security, Spring Data MongoDB, Spring WebSocket), `.properties` configuration |
 | **Frontend** | React, TypeScript, Tailwind CSS |
 | **Database & Cache** | Document Database (MongoDB) + In-Memory Store/Cache (Redis) |
 | **Testing Tools** | JUnit 5, Mockito, Awaitility, Testcontainers (MongoDB, Redis) / Vitest, React Testing Library, Playwright (Frontend) |
@@ -162,4 +167,4 @@ Follows Semantic Versioning (MAJOR.MINOR.PATCH):
 
 ---
 
-**Version**: 1.4.0 | **Ratified**: TODO(RATIFICATION_DATE) | **Last Amended**: 2026-08-24
+**Version**: 1.5.0 | **Ratified**: TODO(RATIFICATION_DATE) | **Last Amended**: 2026-08-25

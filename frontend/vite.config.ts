@@ -25,7 +25,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['tests/unit/**/*.{test,spec}.ts'],
+    include: ['tests/unit/**/*.{test,spec}.{ts,tsx}', 'src/**/*.{test,spec}.{ts,tsx}'],
     environment: 'jsdom',
     coverage: {
       provider: 'v8',

@@ -14,4 +14,5 @@ public interface UserRepository {
     Optional<OTPKey> popOneTimePrekey(String userId);
     void addOneTimePrekeys(String userId, List<OTPKey> newKeys);
     void updateSignedPrekey(String userId, SignedPrekey signedPrekey);
+    void initializePrekeys(String userId, String identityPublicKey, SignedPrekey signedPrekey, List<OTPKey> oneTimePrekeys);
 }
