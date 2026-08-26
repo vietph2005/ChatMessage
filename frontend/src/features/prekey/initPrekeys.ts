@@ -1,6 +1,6 @@
 import { httpClient } from '../../api/httpClient';
 import { cryptoBridge } from '../../crypto/worker/cryptoBridge';
-import { cryptoDb, KeyPairRecord } from '../../crypto/storage/indexedDb';
+import { cryptoDb } from '../../crypto/storage/indexedDb';
 import { PrekeyGenerator, OTPKeyDto } from '../../crypto/prekeyGenerator';
 
 export async function ensurePrekeysInitialized(localUserId: string): Promise<void> {

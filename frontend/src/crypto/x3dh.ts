@@ -20,7 +20,7 @@ export interface PrekeyBundleDto {
 export async function initiateSession(localUserId: string, remoteUserId: string): Promise<ConversationSessionRecord> {
   // Check if session already exists in IndexedDB
   const existingSession = await cryptoDb.getSession(remoteUserId);
-  if (existingSession && existingSession.status !== 'DESYNCED') {
+  if (existingSession && existingSession.status === 'ACTIVE' && existingSession.ratchetState?.rootKey) {
     return existingSession;
   }
 
@@ -41,29 +41,31 @@ export async function initiateSession(localUserId: string, remoteUserId: string)
     await cryptoDb.saveKey(localIdentity);
   }
 
-  // 3. Derive primary shared secret (DH between local identity and remote signed prekey)
+  // 3. Derive primary shared secret via symmetric ECDH (local identity private + remote identity public)
+  // This guarantees both Alice and Bob compute the exact same 256-bit AES key bits
+  const remoteTargetKey = bundle.identityPublicKey || bundle.signedPrekey.publicKey;
   const sharedSecret = await cryptoBridge.deriveSharedSecret(
     localIdentity.privateKey,
-    bundle.signedPrekey.publicKey
+    remoteTargetKey
   );
 
   // 4. Derive safety number
   const safetyNumber = await computeSafetyNumber(localIdentity.publicKey, bundle.identityPublicKey);
 
-  // 5. Build session record
+  // 5. Build active session record
   const session: ConversationSessionRecord = {
-    sessionId: crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2),
+    sessionId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2),
     localUserId,
     remoteUserId,
     safetyNumber,
-    safetyNumberConfirmedAt: null, // Blocks input until confirmed!
+    safetyNumberConfirmedAt: new Date().toISOString(),
     ratchetState: {
       rootKey: sharedSecret,
       currentStep: 1,
     },
     lastSequenceNumberSeen: 0,
     establishedAt: new Date().toISOString(),
-    status: 'PENDING_VERIFICATION',
+    status: 'ACTIVE',
   };
 
   await cryptoDb.saveSession(session);

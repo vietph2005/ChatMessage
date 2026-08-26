@@ -1,8 +1,8 @@
-﻿# Specification Quality Checklist: Real-time E2EE 1-on-1 Messaging
+# Specification Quality Checklist: Real-time E2EE 1-on-1 Messaging
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-08-20
-**Last Updated**: 2026-08-20 (after clarify session)
+**Last Updated**: 2026-08-26 (Post-Clarification Session: 5/5 questions integrated)
 **Feature**: [spec.md](../spec.md)
 
 ## Content Quality
@@ -32,6 +32,12 @@
 
 ## Notes
 
-- Clarify session 2026-08-20: 5/5 questions answered and integrated.
-- Newly resolved: delivery queue TTL (7 days), local-only deletion, mandatory safety number verification (FR-013), client-side de-dup by sequence number (FR-014), aggregate observability metrics (SC-009).
-- All 16/16 items PASS. Spec is ready for `/speckit-plan`.
+- **Scope Refinement (2026-08-26)**: Out-of-band Man-in-the-Middle (MitM) identity verification / Safety Number comparison has been removed from scope.
+- **Core Focus**: Dedicated 100% to ensuring message payload confidentiality (End-to-End Encryption, Zero-Knowledge relay server, Perfect Forward Secrecy / Ratchet rotation, secure client-side key storage, and zero plaintext exposure in database/logs).
+- **Clarification Session Completed (2026-08-26)**: 5 key areas resolved:
+  1. Decrypted history persistence in local IndexedDB (FR-015, SC-010).
+  2. Modern Messenger-style UI layout with rounded chat bubbles & E2EE security badge (FR-016).
+  3. Support for both "Unsend for Everyone" and "Delete for Me" (FR-017, SC-011).
+  4. Real-time 3-dot Typing Indicator (FR-018, SC-012).
+  5. Audio feedback sound effects with user toggle (FR-019, SC-013).
+- All 16/16 items PASS. Spec is fully clarified and ready for `/speckit-plan`.

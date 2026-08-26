@@ -1,6 +1,6 @@
-import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/dom';
 import { ContactTabNavigation } from '../components/ContactTabNavigation';
 import { RecentContactsList } from '../components/RecentContactsList';
 

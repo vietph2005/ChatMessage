@@ -1,14 +1,15 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Shield, ShieldAlert, ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Volume2, VolumeX, ShieldAlert } from 'lucide-react';
 import { useSessionStore } from '../../state/sessionStore';
-import { useChatStore } from '../../state/chatStore';
 import { initiateSession } from '../../crypto/x3dh';
 import { cryptoBridge } from '../../crypto/worker/cryptoBridge';
 import { stompService } from '../../api/stompClient';
-import { LocalMessageRecord } from '../../crypto/storage/indexedDb';
+import { audioService } from '../../audio/audioService';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
-import { SafetyNumberModal } from './SafetyNumberModal';
+import { E2eeBanner } from './E2eeBanner';
+import { useChatHistory } from './useChatHistory';
+import { useTypingIndicator } from '../typing/useTypingIndicator';
 
 interface ChatViewProps {
   localUserId: string;
@@ -24,44 +25,65 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onBack,
 }) => {
   const { currentSession, setCurrentSession, loadSession } = useSessionStore();
-  const { messages, loadMessages, addMessage, updateMessageStatus } = useChatStore();
-  const [isModalOpen, setIsModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [initError, setInitError] = useState<string | null>(null);
+  const [isSoundOn, setIsSoundOn] = useState<boolean>(audioService.isEnabled());
 
-  const initSession = useCallback(async (isMounted: boolean) => {
-    setLoading(true);
-    setInitError(null);
-    try {
-      await loadMessages(localUserId, remoteUserId);
+  // Local IndexedDB chat history
+  const {
+    messages,
+    addOrUpdateMessage,
+    updateMessageStatus,
+    unsendMessage,
+    deleteForMe,
+  } = useChatHistory({ localUserId, remoteUserId });
 
-      let session = await loadSession(remoteUserId);
-      if (!session) {
-        session = await initiateSession(localUserId, remoteUserId);
+  // Typing indicator hook
+  const {
+    isPeerTyping,
+    handleLocalTyping,
+    stopLocalTypingImmediately,
+  } = useTypingIndicator({ localUserId, remoteUserId });
+
+  const toggleSound = () => {
+    const nextState = audioService.toggleSound();
+    setIsSoundOn(nextState);
+  };
+
+  const initSession = useCallback(
+    async (isMounted: boolean) => {
+      setLoading(true);
+      setInitError(null);
+      try {
+        let session = await loadSession(remoteUserId);
+        if (!session || !session.ratchetState?.rootKey) {
+          session = await initiateSession(localUserId, remoteUserId);
+        }
         if (isMounted) {
           setCurrentSession(session);
         }
-      } else if (isMounted) {
-        setCurrentSession(session);
-      }
-    } catch (err: any) {
-      console.warn('[E2EE] Session initiation notice:', err);
-      if (isMounted) {
-        const msg = err.response?.data?.message || err.message;
-        if (err.response?.status === 404) {
-          setInitError(`Tài khoản "${remoteUserName}" chưa hoàn tất tạo khóa mã hóa E2EE trên máy của họ. Hãy yêu cầu người đó đăng nhập vào tài khoản để kích hoạt.`);
-        } else {
-          setInitError(`Không thể khởi tạo phiên mã hóa: ${msg}`);
+      } catch (err: any) {
+        console.warn('[E2EE] Session initiation notice:', err);
+        if (isMounted) {
+          const msg = err.response?.data?.message || err.message;
+          if (err.response?.status === 404) {
+            setInitError(
+              `Tài khoản "${remoteUserName}" chưa hoàn tất tạo khóa mã hóa E2EE trên máy của họ. Hãy yêu cầu người đó đăng nhập để kích hoạt.`
+            );
+          } else {
+            setInitError(`Không thể khởi tạo phiên mã hóa: ${msg}`);
+          }
+        }
+      } finally {
+        if (isMounted) {
+          setLoading(false);
         }
       }
-    } finally {
-      if (isMounted) {
-        setLoading(false);
-      }
-    }
-  }, [localUserId, remoteUserId, remoteUserName, loadMessages, loadSession, setCurrentSession]);
+    },
+    [localUserId, remoteUserId, remoteUserName, loadSession, setCurrentSession]
+  );
 
-  // Initialize X3DH session and load history
+  // Initialize X3DH session
   useEffect(() => {
     let isMounted = true;
     initSession(isMounted);
@@ -73,15 +95,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Subscribe to STOMP messages & receipts
   useEffect(() => {
-    // Subscribe to incoming messages
+    if (!localUserId || !remoteUserId) return;
+
+    // Subscribe to incoming messages for local user
     const unsubscribeMessages = stompService.subscribe(
       `/topic/messages.${localUserId}`,
       async (payload: any) => {
-        if (payload.senderId !== remoteUserId) return;
+        if (!payload || !payload.ciphertext) return;
+
+        const senderId = payload.senderId || remoteUserId;
+        if (senderId !== remoteUserId) {
+          console.log('[E2EE] Message is for different contact:', senderId);
+          return;
+        }
 
         try {
-          const session = await loadSession(remoteUserId);
-          if (!session || !session.ratchetState?.rootKey) return;
+          let session = await loadSession(remoteUserId);
+          if (!session || !session.ratchetState?.rootKey) {
+            session = await initiateSession(localUserId, remoteUserId);
+          }
+          if (!session || !session.ratchetState?.rootKey) {
+            console.warn('[E2EE] Cannot decrypt message: session unavailable');
+            return;
+          }
 
           // Decrypt payload
           const plaintext = await cryptoBridge.decrypt(
@@ -90,20 +126,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
             payload.nonce
           );
 
-          const newMsg: LocalMessageRecord = {
+          await addOrUpdateMessage({
             messageId: payload.payloadId,
             conversationKey: `${localUserId}:${remoteUserId}`,
+            senderId: remoteUserId,
+            recipientId: localUserId,
             direction: 'RECEIVED',
             plaintextContent: plaintext,
-            sequenceNumber: payload.sequenceNumber,
+            sequenceNumber: payload.sequenceNumber || 1,
             sentAt: payload.timestamp || new Date().toISOString(),
             receivedAt: new Date().toISOString(),
-            deliveryStatus: 'DELIVERED',
-          };
+            status: 'DELIVERED',
+          });
 
-          await addMessage(newMsg);
+          // Play incoming message chime
+          audioService.playReceiveSound();
 
-          // Send READ receipt
+          // Send READ receipt back to sender
           stompService.send('/app/receipt.send', {
             payloadId: payload.payloadId,
             recipientId: remoteUserId,
@@ -111,7 +150,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             timestamp: new Date().toISOString(),
           });
         } catch (err) {
-          console.error('Decryption failed:', err);
+          console.error('[E2EE] Decryption failed:', err);
         }
       }
     );
@@ -120,7 +159,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const unsubscribeReceipts = stompService.subscribe(
       `/topic/receipts.${localUserId}`,
       (receipt: any) => {
-        if (receipt.payloadId && receipt.type) {
+        if (receipt && receipt.payloadId && receipt.type) {
           updateMessageStatus(receipt.payloadId, receipt.type);
         }
       }
@@ -130,37 +169,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
       unsubscribeMessages();
       unsubscribeReceipts();
     };
-  }, [localUserId, remoteUserId]);
+  }, [localUserId, remoteUserId, loadSession, addOrUpdateMessage, updateMessageStatus]);
 
   const handleSend = useCallback(
     async (text: string) => {
-      if (!currentSession || !currentSession.ratchetState?.rootKey) return;
+      let session = currentSession;
+      if (!session || !session.ratchetState?.rootKey) {
+        session = await initiateSession(localUserId, remoteUserId);
+        setCurrentSession(session);
+      }
+      if (!session || !session.ratchetState?.rootKey) return;
 
-      const payloadId = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2);
-      const nextSequence = (currentSession.lastSequenceNumberSeen || 0) + 1;
+      const payloadId =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : Math.random().toString(36).substring(2);
+      const nextSequence = (session.lastSequenceNumberSeen || 0) + 1;
 
       // Encrypt message
       const { ciphertext, nonce } = await cryptoBridge.encrypt(
-        currentSession.ratchetState.rootKey,
+        session.ratchetState.rootKey,
         text
       );
 
-      const localMsg: LocalMessageRecord = {
+      // Play outbound pop sound
+      audioService.playSendSound();
+
+      await addOrUpdateMessage({
         messageId: payloadId,
         conversationKey: `${localUserId}:${remoteUserId}`,
+        senderId: localUserId,
+        recipientId: remoteUserId,
         direction: 'SENT',
         plaintextContent: text,
         sequenceNumber: nextSequence,
         sentAt: new Date().toISOString(),
         receivedAt: new Date().toISOString(),
-        deliveryStatus: 'SENDING',
-      };
+        status: 'SENDING',
+      });
 
-      await addMessage(localMsg);
-
-      // Publish to relay server via STOMP
+      // Publish to relay server via STOMP (include senderId explicitly)
       stompService.send('/app/message.send', {
         payloadId,
+        senderId: localUserId,
         recipientId: remoteUserId,
         ciphertext,
         nonce,
@@ -170,18 +221,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
         protocolVersion: '1.0',
       });
 
-      updateMessageStatus(payloadId, 'SENT');
+      await updateMessageStatus(payloadId, 'SENT');
     },
-    [currentSession, localUserId, remoteUserId]
+    [currentSession, localUserId, remoteUserId, setCurrentSession, addOrUpdateMessage, updateMessageStatus]
   );
-
-  const isLocked = !currentSession || !currentSession.safetyNumberConfirmedAt;
 
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center bg-slate-950 text-slate-400">
-        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-cyan-500 mr-3"></div>
-        <span>Đang thiết lập phiên mã hóa E2EE an toàn...</span>
+        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-blue-500 mr-3"></div>
+        <span className="text-sm font-medium">Đang thiết lập phiên mã hóa E2EE an toàn...</span>
       </div>
     );
   }
@@ -205,7 +254,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
           <button
             onClick={() => initSession(true)}
-            className="px-4 py-2 rounded-xl bg-cyan-600 text-white text-sm font-medium hover:bg-cyan-500 shadow-lg shadow-cyan-600/30 transition"
+            className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-500 shadow-lg shadow-blue-600/30 transition"
           >
             Thử kết nối lại
           </button>
@@ -215,74 +264,65 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-slate-950">
-      {/* Chat Header */}
-      <header className="h-16 px-4 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between backdrop-blur z-10">
-        <div className="flex items-center space-x-3">
+    <div className="flex-1 flex flex-col h-full bg-slate-950 min-w-0">
+      {/* Messenger-Style Header */}
+      <header className="h-16 px-4 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between backdrop-blur-md z-10 select-none">
+        <div className="flex items-center space-x-3 min-w-0">
           {onBack && (
             <button
               onClick={onBack}
-              className="p-2 -ml-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition"
+              className="p-2 -ml-2 rounded-full text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition"
+              title="Quay lại danh sách"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
           )}
-          <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-cyan-600 to-blue-600 flex items-center justify-center font-bold text-white shadow-md">
-            {remoteUserName.substring(0, 2).toUpperCase()}
+          <div className="relative">
+            <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center font-bold text-white shadow-md">
+              {remoteUserName ? remoteUserName.substring(0, 2).toUpperCase() : 'U'}
+            </div>
+            <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-slate-900"></span>
           </div>
-          <div>
-            <h1 className="font-semibold text-slate-100 text-sm sm:text-base leading-tight">
+          <div className="min-w-0">
+            <h1 className="font-semibold text-slate-100 text-sm sm:text-base leading-tight truncate">
               {remoteUserName}
             </h1>
-            <p className="text-xs text-cyan-400 flex items-center space-x-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block animate-pulse"></span>
-              <span>End-to-End Encrypted</span>
+            <p className="text-xs text-emerald-400 flex items-center gap-1">
+              <span>Đang hoạt động</span>
             </p>
           </div>
         </div>
 
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
-            isLocked
-              ? 'bg-amber-950/40 border-amber-700/60 text-amber-300 hover:bg-amber-900/40 animate-pulse'
-              : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-slate-100'
-          }`}
-        >
-          {isLocked ? (
-            <>
-              <ShieldAlert className="w-4 h-4 text-amber-400" />
-              <span>Verify Key</span>
-            </>
-          ) : (
-            <>
-              <Shield className="w-4 h-4 text-emerald-400" />
-              <span>Verified</span>
-            </>
-          )}
-        </button>
+        {/* Header Right Actions */}
+        <div className="flex items-center space-x-1">
+          <button
+            onClick={toggleSound}
+            className="p-2 rounded-full text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition"
+            title={isSoundOn ? 'Tắt âm thanh thông báo' : 'Bật âm thanh thông báo'}
+          >
+            {isSoundOn ? <Volume2 className="w-5 h-5 text-blue-400" /> : <VolumeX className="w-5 h-5 text-slate-500" />}
+          </button>
+        </div>
       </header>
 
-      {/* Messages */}
-      <MessageList messages={messages} localUserId={localUserId} />
+      {/* E2EE Security Banner */}
+      <E2eeBanner />
 
-      {/* Chat Input */}
-      <ChatInput
-        isLocked={isLocked}
-        onSend={handleSend}
-        onOpenSafetyNumber={() => setIsModalOpen(true)}
+      {/* Messages Feed */}
+      <MessageList
+        messages={messages}
+        peerDisplayName={remoteUserName}
+        isPeerTyping={isPeerTyping}
+        onUnsend={unsendMessage}
+        onDeleteForMe={deleteForMe}
       />
 
-      {/* Safety Number Verification Modal */}
-      {currentSession && (
-        <SafetyNumberModal
-          isOpen={isModalOpen}
-          onClose={() => setIsModalOpen(false)}
-          remoteUserId={remoteUserId}
-          remoteUserName={remoteUserName}
-          safetyNumber={currentSession.safetyNumber}
-        />
-      )}
+      {/* Messenger Input */}
+      <ChatInput
+        onSend={handleSend}
+        onTyping={handleLocalTyping}
+        onStopTyping={stopLocalTypingImmediately}
+      />
     </div>
   );
 };

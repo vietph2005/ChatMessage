@@ -44,4 +44,11 @@ public class DeliveryQueueService {
         }
         return pending;
     }
+
+    public void evictPayload(String payloadId) {
+        if (payloadId != null) {
+            deliveryQueueRepository.deleteByPayloadId(payloadId);
+            log.info("Evicted unsend payload {} from delivery queue", payloadId);
+        }
+    }
 }

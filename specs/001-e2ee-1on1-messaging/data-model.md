@@ -1,7 +1,7 @@
 # Data Model: Real-time E2EE 1-on-1 Messaging
 
-**Branch**: `001-e2ee-1on1-messaging` | **Date**: 2026-08-21
-**Source**: spec.md §Key Entities + research.md decisions R-001 through R-011
+**Branch**: `001-e2ee-1on1-messaging` | **Date**: 2026-08-26
+**Source**: spec.md §Key Entities + research.md decisions R-001 through R-012
 
 ---
 
@@ -13,9 +13,9 @@ The data model is split into two storage domains:
 |---|---|---|
 | **MongoDB** (server-side) | User (public keys only), PrekeyBundle, DeliveryQueueEntry | Relay server |
 | **Client-side** (IndexedDB) | ConversationSession, RatchetState, ProcessedSequenceSet, LocalMessage | Device only |
-| **In-transit only** (STOMP frame) | EncryptedMessagePayload, ReceiptSignal | Never persisted on server |
+| **In-transit only** (STOMP frame) | EncryptedMessagePayload, ReceiptSignal, UnsendSignal, TypingSignal | Never persisted on server in plaintext |
 
-> **Zero-Knowledge rule**: MongoDB NEVER stores plaintext content, sender/receiver identity in linkable form, or any derived message content.
+> **Zero-Knowledge rule**: MongoDB NEVER stores plaintext content, private keys, or linkable user messages.
 
 ---
 
@@ -63,17 +63,6 @@ Collection: users
 { "oneTimePrekeys.id": 1 }  — for efficient pop of a single OTP key
 ```
 
-**State transitions**:
-```
-OTPKey lifecycle:
-  AVAILABLE  →(session init fetch)→  CONSUMED (deleted from array)
-
-prekeyPoolSize:
-  N  →(each session init)→  N-1
-  N-1 == 0  →  triggers PREKEYS_LOW signal to client
-  0  →(client upload batch)→  100 (or configured batch size)
-```
-
 ---
 
 ### 2. `delivery_queue`
@@ -102,16 +91,11 @@ TTL Index: { enqueuedAt: 1 }, expireAfterSeconds: 604800  (7 days)
 { enqueuedAt: 1 }  — TTL index (expireAfterSeconds: 604800)
 ```
 
-**Notes**:
-- Entries are deleted immediately upon confirmed delivery (not waiting for TTL).
-- If Bob has been offline > 7 days, his entries are already gone; the server sends a `SESSION_EXPIRED` signal.
-- `senderId` and `recipientId` are opaque UUIDs — they are routing handles, not linked to plaintext identity (FR-008).
-
 ---
 
 ## Client-Side Entities (IndexedDB, device-only)
 
-These entities NEVER leave the device. They represent the cryptographic state of a conversation.
+These entities NEVER leave the device. They represent the cryptographic state and decrypted chat history.
 
 ---
 
@@ -124,26 +108,21 @@ The live cryptographic session between the local user and one other participant.
 | `sessionId` | String (UUID) | Unique identifier for this session instance |
 | `localUserId` | String (UUID) | The device owner's user ID |
 | `remoteUserId` | String (UUID) | The other participant's user ID |
-| `safetyNumber` | String | 60-digit grouped fingerprint (SHA-512 of both identity public keys). Displayed for verification. |
-| `safetyNumberConfirmedAt` | DateTime \| null | Timestamp of explicit confirmation. null = not yet confirmed → input blocked. |
 | `ratchetState` | Binary (serialised) | Full Double Ratchet state (root key, chain keys, message keys). Stored encrypted by device key. |
 | `lastSequenceNumberSeen` | Long | Highest sequence number received so far. Used for gap detection. |
 | `establishedAt` | DateTime | When X3DH key agreement completed |
-| `status` | Enum | `PENDING_VERIFICATION` \| `ACTIVE` \| `DESYNCED` \| `RECOVERING` |
+| `status` | Enum | `ACTIVE` \| `DESYNCED` \| `RECOVERING` |
 
 **Status transitions**:
 ```
 X3DH completes
-  → PENDING_VERIFICATION (input blocked, safety number shown)
-
-User confirms safety number
-  → ACTIVE (input enabled)
+  → ACTIVE (ready for immediate messaging)
 
 Decrypt failure detected
-  → DESYNCED (input blocked, placeholder shown, resync triggered)
+  → DESYNCED (placeholder shown, resync triggered)
 
 New X3DH completes after resync
-  → PENDING_VERIFICATION (safety number shown again — key changed)
+  → ACTIVE
 ```
 
 ---
@@ -156,94 +135,75 @@ Tracks sequence numbers that have already been processed to enable client-side d
 |---|---|---|
 | `conversationKey` | String | Composite key: `localUserId:remoteUserId` |
 | `processedSequences` | Set\<Long\> | Set of sequence numbers already processed. Checked before decryption. |
-| `highWaterMark` | Long | Highest contiguous sequence number seen. Sequences below this can be pruned from set. |
+| `highWaterMark` | Long | Highest contiguous sequence number seen. |
 
 ---
 
 ### 5. `LocalMessage` (IndexedDB)
 
-The decrypted message record stored locally on the device after successful decryption.
-This entity is **never sent to the server** in plaintext.
+The decrypted message record stored locally on the device. Enables persistent history across refreshes without contacting server for plaintext (FR-015, SC-010).
 
 | Field | Type | Description |
 |---|---|---|
-| `messageId` | String (UUID) | Matches `payloadId` from `EncryptedMessagePayload` for receipt correlation |
+| `messageId` | String (UUID) | Matches `payloadId` from `EncryptedMessagePayload` |
 | `conversationKey` | String | `localUserId:remoteUserId` |
 | `direction` | Enum | `SENT` \| `RECEIVED` |
 | `plaintextContent` | String | Decrypted UTF-8 text (max 5 000 chars) |
 | `sequenceNumber` | Long | Sequence number of the original payload |
-| `sentAt` | DateTime | Sender's timestamp (from payload) |
-| `receivedAt` | DateTime | When this device received and decrypted the payload |
-| `deliveryStatus` | Enum | `SENDING` \| `SENT` \| `DELIVERED` \| `READ` |
-| `isDeletedLocally` | Boolean | true = soft-deleted from local UI only (no server effect — per spec Assumption) |
+| `sentAt` | DateTime | Sender's timestamp |
+| `receivedAt` | DateTime | Local device receive timestamp |
+| `status` | Enum | `SENDING` \| `SENT` \| `DELIVERED` \| `READ` \| `UNSENT` |
+| `isDeletedLocally` | Boolean | true = deleted strictly from this user's local UI/storage |
 
 ---
 
 ## In-Transit Structures (STOMP Frame Payloads)
 
-These structures exist only within STOMP frames in flight. They are **never persisted on the server** in this form.
-
----
-
 ### 6. `EncryptedMessagePayload` (STOMP frame body)
-
-The unit of data transmitted through the relay server. Server sees only opaque bytes.
 
 | Field | Type | Description |
 |---|---|---|
-| `payloadId` | String (UUID) | Globally unique payload identifier (used for receipt signals + dedup) |
-| `senderIdOpaque` | String (UUID) | Routing handle — opaque, no link to content |
+| `payloadId` | String (UUID) | Globally unique payload identifier |
+| `senderIdOpaque` | String (UUID) | Routing handle — opaque |
 | `recipientIdOpaque` | String (UUID) | Routing handle — opaque |
 | `ciphertext` | Binary (Base64) | AES-256-GCM encrypted message content |
-| `nonce` | Binary (Base64) | 12-byte AES-GCM nonce (unique per message — never reused) |
-| `ratchetPublicKey` | Binary (Base64) | Sender's current DH Ratchet public key (for recipient to advance ratchet) |
-| `sequenceNumber` | Long | Monotonically increasing per-conversation sequence number (for ordering + dedup FR-014) |
-| `timestamp` | DateTime | Sender-side timestamp of encryption (informational; client clock, not trusted) |
-| `protocolVersion` | String | e.g. `"1.0"` — for future cross-version handling |
+| `nonce` | Binary (Base64) | 12-byte AES-GCM nonce (unique per message) |
+| `ratchetPublicKey` | Binary (Base64) | Sender's current DH Ratchet public key |
+| `sequenceNumber` | Long | Monotonically increasing per-conversation sequence number |
+| `timestamp` | DateTime | Sender-side timestamp of encryption |
+| `protocolVersion` | String | `"1.0"` |
 
 ---
 
 ### 7. `ReceiptSignal` (STOMP frame body)
 
-A lightweight acknowledgement. Contains **no** reference to message content (FR-012).
-
 | Field | Type | Description |
 |---|---|---|
-| `payloadId` | String (UUID) | References the `EncryptedMessagePayload.payloadId` this receipt is for |
+| `payloadId` | String (UUID) | References original message payload ID |
 | `type` | Enum | `DELIVERED` \| `READ` |
-| `timestamp` | DateTime | When the event occurred on the recipient's device |
+| `timestamp` | DateTime | Event timestamp |
 
 ---
 
-## Entity Relationship Overview
+### 8. `UnsendSignal` (STOMP frame body)
 
-```
-[MongoDB: users]
-  userId (PK)
-  identityPublicKey
-  signedPrekey
-  oneTimePrekeys[]  →(consumed 1-per-session-init)→  [MongoDB: delivery_queue]
-                                                           recipientId (FK→userId)
-                                                           senderId (FK→userId)
-                                                           encryptedPayload (opaque)
-                                                           enqueuedAt (TTL)
+| Field | Type | Description |
+|---|---|---|
+| `messageId` | String (UUID) | ID of message being unsent |
+| `senderId` | String (UUID) | User initiating the unsend action |
+| `recipientId` | String (UUID) | Other participant in the chat |
+| `timestamp` | DateTime | Unsend timestamp |
 
-[Client IndexedDB: ConversationSession]
-  localUserId + remoteUserId (composite PK)
-  ratchetState (encrypted)
-  safetyNumber
-  status
+---
 
-  ↓ on each received payload
-[Client IndexedDB: ProcessedSequenceSet]
-  conversationKey → processedSequences (Set<Long>)
+### 9. `TypingSignal` (STOMP frame body)
 
-  ↓ on successful decrypt
-[Client IndexedDB: LocalMessage]
-  messageId (= payloadId)
-  plaintextContent
-  deliveryStatus
-```
+| Field | Type | Description |
+|---|---|---|
+| `senderId` | String (UUID) | User who is typing |
+| `recipientId` | String (UUID) | Target chat participant |
+| `isTyping` | Boolean | `true` when actively typing, `false` when stopped |
+| `timestamp` | DateTime | Signal timestamp |
 
 ---
 
@@ -251,11 +211,10 @@ A lightweight acknowledgement. Contains **no** reference to message content (FR-
 
 | Rule | Entity | Constraint |
 |---|---|---|
-| Identity key immutability | `users.identityPublicKey` | Once set at registration, can only change via explicit re-registration (triggers safety number change flow) |
-| Signed prekey rotation | `users.signedPrekey` | Must be rotated periodically; signature must verify against `identityPublicKey` before session initiation |
-| OTP key uniqueness | `users.oneTimePrekeys[].id` | Unique per user; consumed and deleted atomically (compare-and-delete) |
-| Payload size limit | `EncryptedMessagePayload.ciphertext` | Client MUST reject plaintext > 5 000 UTF-8 chars before encryption |
-| Sequence number monotonicity | `EncryptedMessagePayload.sequenceNumber` | Strictly increasing per conversation; gaps allowed (out-of-order), reuse forbidden |
-| Nonce uniqueness | `EncryptedMessagePayload.nonce` | Must be cryptographically random and unique per message (AES-GCM requirement) |
-| Safety number confirmation | `ConversationSession.safetyNumberConfirmedAt` | Message input MUST remain blocked while null |
-| Local-only delete | `LocalMessage.isDeletedLocally` | Server state is unaffected; only UI rendering changes |
+| Identity key immutability | `users.identityPublicKey` | Set once at registration |
+| Signed prekey rotation | `users.signedPrekey` | Signature must verify against `identityPublicKey` |
+| OTP key uniqueness | `users.oneTimePrekeys[].id` | Unique per user; consumed atomically |
+| Payload size limit | `EncryptedMessagePayload.ciphertext` | Plaintext max 5 000 UTF-8 chars |
+| Monotonic sequence | `EncryptedMessagePayload.sequenceNumber` | Increasing per conversation; duplicates discarded before decrypt |
+| Nonce uniqueness | `EncryptedMessagePayload.nonce` | Unique 12-byte random per message |
+| Local unsend status | `LocalMessage.status` | Set to `UNSENT` on both devices; replaces plaintext display |

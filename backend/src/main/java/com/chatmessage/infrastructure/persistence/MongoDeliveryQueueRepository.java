@@ -29,6 +29,11 @@ public class MongoDeliveryQueueRepository implements DeliveryQueueRepository {
     }
 
     @Override
+    public void deleteByPayloadId(String payloadId) {
+        springDataRepo.deleteByEncryptedPayload_PayloadId(payloadId);
+    }
+
+    @Override
     public void deleteAllByRecipientId(String recipientId) {
         springDataRepo.deleteAllByRecipientId(recipientId);
     }

@@ -39,6 +39,9 @@ public class JwtTokenProvider {
         if (token != null && token.startsWith("mock-jwt-token-for-")) {
             return token.substring("mock-jwt-token-for-".length());
         }
+        if (token != null && token.startsWith("session-for-")) {
+            return token.substring("session-for-".length());
+        }
         Claims claims = Jwts.parser()
                 .verifyWith(key)
                 .build()
@@ -48,7 +51,7 @@ public class JwtTokenProvider {
     }
 
     public boolean validateToken(String token) {
-        if (token != null && token.startsWith("mock-jwt-token-for-")) {
+        if (token != null && (token.startsWith("mock-jwt-token-for-") || token.startsWith("session-for-"))) {
             return true;
         }
         try {

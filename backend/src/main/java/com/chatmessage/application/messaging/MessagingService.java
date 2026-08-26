@@ -4,6 +4,8 @@ import com.chatmessage.application.delivery.DeliveryQueueService;
 import com.chatmessage.domain.model.DeliveryQueueEntry;
 import com.chatmessage.domain.model.EncryptedMessagePayload;
 import com.chatmessage.domain.model.ReceiptSignal;
+import com.chatmessage.domain.model.TypingSignal;
+import com.chatmessage.domain.model.UnsendSignal;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -28,25 +30,28 @@ public class MessagingService {
             return;
         }
 
-        boolean isRecipientOnline = userRegistry.getUser(payload.getRecipientId()) != null;
+        log.info("Processing outbound message from {} to {}", payload.getSenderId(), payload.getRecipientId());
 
-        if (isRecipientOnline) {
-            // Forward directly to recipient's topic
-            String destination = "/topic/messages." + payload.getRecipientId();
-            messagingTemplate.convertAndSend(destination, payload);
-        } else {
-            // Store in offline MongoDB delivery queue
+        // Always broadcast directly to the recipient's STOMP topic
+        String destination = "/topic/messages." + payload.getRecipientId();
+        messagingTemplate.convertAndSend(destination, payload);
+
+        // Check if recipient is online in user registry; if not, persist in offline queue
+        boolean isRecipientOnline = userRegistry.getUser(payload.getRecipientId()) != null;
+        if (!isRecipientOnline) {
             deliveryQueueService.enqueuePayload(payload);
         }
 
         // Send delivery receipt signal to sender
-        ReceiptSignal receipt = ReceiptSignal.builder()
-                .payloadId(payload.getPayloadId())
-                .recipientId(payload.getSenderId())
-                .type("DELIVERED")
-                .timestamp(Instant.now())
-                .build();
-        messagingTemplate.convertAndSend("/topic/receipts." + payload.getSenderId(), receipt);
+        if (payload.getSenderId() != null) {
+            ReceiptSignal receipt = ReceiptSignal.builder()
+                    .payloadId(payload.getPayloadId())
+                    .recipientId(payload.getSenderId())
+                    .type("DELIVERED")
+                    .timestamp(Instant.now())
+                    .build();
+            messagingTemplate.convertAndSend("/topic/receipts." + payload.getSenderId(), receipt);
+        }
     }
 
     public void onUserConnected(String userId) {
@@ -61,6 +66,21 @@ public class MessagingService {
     public void processReceipt(ReceiptSignal receipt) {
         if (receipt.getRecipientId() != null) {
             messagingTemplate.convertAndSend("/topic/receipts." + receipt.getRecipientId(), receipt);
+        }
+    }
+
+    public void processUnsend(UnsendSignal signal) {
+        if (signal.getMessageId() != null) {
+            deliveryQueueService.evictPayload(signal.getMessageId());
+        }
+        if (signal.getRecipientId() != null) {
+            messagingTemplate.convertAndSend("/topic/unsend." + signal.getRecipientId(), signal);
+        }
+    }
+
+    public void processTyping(TypingSignal signal) {
+        if (signal.getRecipientId() != null) {
+            messagingTemplate.convertAndSend("/topic/typing." + signal.getRecipientId(), signal);
         }
     }
 }

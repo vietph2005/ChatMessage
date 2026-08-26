@@ -8,6 +8,7 @@ public interface DeliveryQueueRepository {
     DeliveryQueueEntry enqueue(DeliveryQueueEntry entry);
     List<DeliveryQueueEntry> findByRecipientIdOrderByEnqueuedAtAsc(String recipientId);
     void deleteByEntryId(String entryId);
+    void deleteByPayloadId(String payloadId);
     void deleteAllByRecipientId(String recipientId);
     long countByRecipientId(String recipientId);
 }

@@ -10,6 +10,7 @@ import java.util.List;
 public interface SpringDataMongoDeliveryQueueRepository extends MongoRepository<DeliveryQueueEntry, String> {
     List<DeliveryQueueEntry> findByRecipientIdOrderByEnqueuedAtAsc(String recipientId);
     void deleteByEntryId(String entryId);
+    void deleteByEncryptedPayload_PayloadId(String payloadId);
     void deleteAllByRecipientId(String recipientId);
     long countByRecipientId(String recipientId);
 }
